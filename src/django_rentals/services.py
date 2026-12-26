@@ -43,7 +43,7 @@ def _first_row_per_day(rows):
     return by_day
 
 
-def _lock_days_with_a_unit(rows, listing_id, start_date, end_date):
+def _lock_one_row_per_day(rows, listing_id, start_date, end_date):
     """
     Lock one row with a unit left for each day, both ends included.
 
@@ -67,6 +67,7 @@ def _lock_days_with_a_unit(rows, listing_id, start_date, end_date):
 
 
 def _take_units(rows):
+    """Take one unit off each of the locked rows."""
     RentalAvailability.objects.filter(pk__in=[row.pk for row in rows]).update(
         units_available=F("units_available") - 1
     )
@@ -98,7 +99,7 @@ def create_rental_booking(  # pylint:disable=too-many-arguments
     day_count = len(_days(start_date, end_date))
 
     with transaction.atomic():
-        days_taken = _lock_days_with_a_unit(
+        rows_with_a_unit = _lock_one_row_per_day(
             RentalAvailability.objects.open(),
             availability.listing_id,
             start_date,
@@ -115,12 +116,12 @@ def create_rental_booking(  # pylint:disable=too-many-arguments
             created_by=created_by,
             total_price=availability.effective_price_per_day * day_count,
         )
-        _take_units(days_taken)
+        _take_units(rows_with_a_unit)
 
     return booking
 
 
-def lock_units_left(availability, start_date, end_date):
+def lock_rows_with_a_unit(availability, start_date, end_date):
     """
     Lock a unit on each day of a booking staff add, open for guests or not.
 
@@ -128,7 +129,7 @@ def lock_units_left(availability, start_date, end_date):
     isn't for the first day, or a day has no unit left.
     """
     _validate_first_day(availability, start_date, end_date)
-    return _lock_days_with_a_unit(
+    return _lock_one_row_per_day(
         RentalAvailability.objects.all(), availability.listing_id, start_date, end_date
     )
 
@@ -138,18 +139,20 @@ def take_booking_units(booking):
     """
     Take the units of a booking saved without `create_rental_booking()`.
 
-    Call it once, right after the booking is first saved. A booking saved as
+    Call it once, right after the booking is first saved and in the same
+    transaction, so a refused booking isn't kept. A booking saved as
     cancelled takes none. Raises a ValidationError when a day has none left.
     """
     if RentalBookingStatus.is_cancelled(booking.status):
         return
 
     _take_units(
-        lock_units_left(booking.availability, booking.start_date, booking.end_date)
+        lock_rows_with_a_unit(booking.availability, booking.start_date, booking.end_date)
     )
 
 
 def _give_units_back(booking):
+    """Give one unit back on each day the booking covers."""
     released = _first_row_per_day(
         RentalAvailability.objects.select_for_update()
         .filter(

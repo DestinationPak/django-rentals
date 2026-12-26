@@ -5,9 +5,11 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
 ### Added
 - `services.take_booking_units(booking)`, which takes the units of a booking saved
-  without `create_rental_booking()`.
+  without `create_rental_booking()`. Call it in the transaction that saves it.
 
 ### Fixed
 - A booking added in the admin now takes its units. Before, it took none, yet
@@ -26,6 +28,11 @@ All notable changes to this project are documented here. Format follows
   opened with, losing any booking or cancel made since.
 
 ### Changed
+- Cancelling saves a freshly loaded booking, so `post_save` receivers no
+  longer get the object passed in, and it takes one more query. Deleting
+  takes one more too.
+- The admin refuses a new booking whose availability isn't for its first day,
+  or with a day that has no availability at all.
 - Cancelling or deleting a booking that is already deleted raises
   `RentalBooking.DoesNotExist`.
 

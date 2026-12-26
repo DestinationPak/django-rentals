@@ -14,14 +14,14 @@ from django_rentals.models import (
 from django_rentals.services import (
     cancel_rental_booking,
     delete_rental_booking,
-    lock_units_left,
+    lock_rows_with_a_unit,
     take_booking_units,
 )
 
 
 class LockOnSaveMixin:
     """
-    Lock the row being saved or deleted, then load it.
+    Lock the row being saved or deleted, then load it again.
 
     A form saves every column, so a copy loaded before another request's
     change would undo that change.
@@ -130,7 +130,7 @@ class RentalBookingAdminForm(forms.ModelForm):
         start_date = cleaned_data.get("start_date")
         end_date = cleaned_data.get("end_date")
         if availability and start_date and end_date:
-            lock_units_left(availability, start_date, end_date)
+            lock_rows_with_a_unit(availability, start_date, end_date)
         return cleaned_data
 
 
