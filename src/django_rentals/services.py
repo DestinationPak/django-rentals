@@ -22,6 +22,13 @@ def validate_rental_dates(start_date, end_date):
         raise ValidationError(DATES_OUT_OF_ORDER)
 
 
+def _validate_first_day(availability, start_date, end_date):
+    """Raise unless the dates are in order and `availability` is for the first."""
+    validate_rental_dates(start_date, end_date)
+    if availability.date != start_date:
+        raise ValidationError({"availability": AVAILABILITY_NOT_START_DATE})
+
+
 def _days(start_date, end_date):
     return [
         start_date + timedelta(days=offset)
@@ -34,6 +41,36 @@ def _first_row_per_day(rows):
     for row in rows:
         by_day.setdefault(row.date, row)
     return by_day
+
+
+def _lock_one_row_per_day(rows, listing_id, start_date, end_date):
+    """
+    Lock one row with a unit left for each day, both ends included.
+
+    `rows` is the queryset to pick them from. Raises a ValidationError
+    naming the days that have none.
+    """
+    found = _first_row_per_day(
+        rows.select_for_update()
+        .filter(
+            listing_id=listing_id,
+            date__range=(start_date, end_date),
+            units_available__gte=1,
+        )
+        .order_by("date", "pk")
+    )
+    missing = [day for day in _days(start_date, end_date) if day not in found]
+    if missing:
+        dates = ", ".join(day.isoformat() for day in missing)
+        raise ValidationError({"availability": NOT_AVAILABLE_ON.format(dates=dates)})
+    return found.values()
+
+
+def _take_units(rows):
+    """Take one unit off each of the locked rows."""
+    RentalAvailability.objects.filter(pk__in=[row.pk for row in rows]).update(
+        units_available=F("units_available") - 1
+    )
 
 
 def create_rental_booking(  # pylint:disable=too-many-arguments
@@ -58,29 +95,16 @@ def create_rental_booking(  # pylint:disable=too-many-arguments
     `availability` for the day checks. Prices the booking at
     `availability`'s per-day price times the number of days.
     """
-    validate_rental_dates(start_date, end_date)
-    if availability.date != start_date:
-        raise ValidationError({"availability": AVAILABILITY_NOT_START_DATE})
-    days = _days(start_date, end_date)
+    _validate_first_day(availability, start_date, end_date)
+    day_count = len(_days(start_date, end_date))
 
     with transaction.atomic():
-        taken = _first_row_per_day(
-            RentalAvailability.objects.open()
-            .select_for_update()
-            .filter(
-                listing_id=availability.listing_id,
-                date__range=(start_date, end_date),
-                units_available__gte=1,
-            )
-            .order_by("date", "pk")
+        rows_with_a_unit = _lock_one_row_per_day(
+            RentalAvailability.objects.open(),
+            availability.listing_id,
+            start_date,
+            end_date,
         )
-        missing = [day for day in days if day not in taken]
-        if missing:
-            dates = ", ".join(day.isoformat() for day in missing)
-            raise ValidationError(
-                {"availability": NOT_AVAILABLE_ON.format(dates=dates)}
-            )
-
         booking = RentalBooking.objects.create(
             availability=availability,
             full_name=full_name,
@@ -90,16 +114,45 @@ def create_rental_booking(  # pylint:disable=too-many-arguments
             end_date=end_date,
             message=message,
             created_by=created_by,
-            total_price=availability.effective_price_per_day * len(days),
+            total_price=availability.effective_price_per_day * day_count,
         )
-        RentalAvailability.objects.filter(
-            pk__in=[row.pk for row in taken.values()]
-        ).update(units_available=F("units_available") - 1)
+        _take_units(rows_with_a_unit)
 
     return booking
 
 
+def lock_rows_with_a_unit(availability, start_date, end_date):
+    """
+    Lock a unit on each day of a booking staff add, open for guests or not.
+
+    Raises a ValidationError when the dates are out of order, `availability`
+    isn't for the first day, or a day has no unit left.
+    """
+    _validate_first_day(availability, start_date, end_date)
+    return _lock_one_row_per_day(
+        RentalAvailability.objects.all(), availability.listing_id, start_date, end_date
+    )
+
+
+@transaction.atomic
+def take_booking_units(booking):
+    """
+    Take the units of a booking saved without `create_rental_booking()`.
+
+    Call it once, right after the booking is first saved and in the same
+    transaction, so a refused booking isn't kept. A booking saved as
+    cancelled takes none. Raises a ValidationError when a day has none left.
+    """
+    if RentalBookingStatus.is_cancelled(booking.status):
+        return
+
+    _take_units(
+        lock_rows_with_a_unit(booking.availability, booking.start_date, booking.end_date)
+    )
+
+
 def _give_units_back(booking):
+    """Give one unit back on each day the booking covers."""
     released = _first_row_per_day(
         RentalAvailability.objects.select_for_update()
         .filter(
@@ -113,6 +166,17 @@ def _give_units_back(booking):
     ).update(units_available=F("units_available") + 1)
 
 
+def _lock_booking(booking):
+    """
+    Lock a booking's row and return it as it is now.
+
+    The caller's copy may be older than the row: another request may have
+    cancelled or confirmed the booking since it was loaded.
+    """
+    return RentalBooking.objects.select_for_update().get(pk=booking.pk)
+
+
+@transaction.atomic
 def cancel_rental_booking(booking, *, check_cancellable=True):
     """
     Cancel `booking` and give one unit back on each day it covered.
@@ -121,22 +185,28 @@ def cancel_rental_booking(booking, *, check_cancellable=True):
     `check_cancellable` is set and its status no longer allows a guest or
     operator to cancel. Staff tools pass `check_cancellable=False` to cancel
     a confirmed booking too.
+
+    The status is checked on the locked row, so of several requests at once
+    only one cancels. Unsaved changes on `booking` are not saved.
     """
-    if RentalBookingStatus.is_cancelled(booking.status):
+    locked_booking = _lock_booking(booking)
+    if RentalBookingStatus.is_cancelled(locked_booking.status):
         raise ValidationError(ALREADY_CANCELLED)
-    if check_cancellable and not booking.can_be_cancelled():
+    if check_cancellable and not locked_booking.can_be_cancelled():
         raise ValidationError(CANNOT_BE_CANCELLED)
 
-    with transaction.atomic():
-        booking.cancel()
-        _give_units_back(booking)
+    locked_booking.cancel()
+    _give_units_back(locked_booking)
 
+    for field in ("status", "updated_at"):
+        setattr(booking, field, getattr(locked_booking, field))
     return booking
 
 
+@transaction.atomic
 def delete_rental_booking(booking):
     """Delete `booking`, first giving its units back unless it was cancelled."""
-    with transaction.atomic():
-        if not RentalBookingStatus.is_cancelled(booking.status):
-            _give_units_back(booking)
-        booking.delete()
+    locked_booking = _lock_booking(booking)
+    if not RentalBookingStatus.is_cancelled(locked_booking.status):
+        _give_units_back(locked_booking)
+    booking.delete()

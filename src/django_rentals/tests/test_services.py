@@ -1,6 +1,8 @@
 from datetime import timedelta
+from unittest import mock
 
 from django.core.exceptions import ValidationError
+from django.db.models import QuerySet
 from django.test import TestCase
 from django.utils.timezone import localdate
 
@@ -12,6 +14,7 @@ from django_rentals.services import (
     CANNOT_BE_CANCELLED,
     cancel_rental_booking,
     create_rental_booking,
+    delete_rental_booking,
 )
 from django_rentals.tests.factories import (
     RentalAvailabilityFactory,
@@ -191,3 +194,71 @@ class CancelRentalBookingTestCase(TestCase):
 
         with self.assertRaisesMessage(ValidationError, CANNOT_BE_CANCELLED):
             cancel_rental_booking(booking)
+
+
+class ChangedRentalBookingTestCase(TestCase):
+    """Cancelling or deleting from a copy loaded before another request's change."""
+
+    def make_booking(self, **kwargs):
+        """A booking for three days that have no units left."""
+        rows = make_days(units=0)
+        return RentalBookingFactory(
+            availability=rows[0], start_date=START, end_date=START + timedelta(days=2), **kwargs
+        )
+
+    def stock(self, booking):
+        """Units left on each day of the booking's listing."""
+        rows = RentalAvailability.objects.filter(listing_id=booking.availability.listing_id)
+        return list(rows.order_by("date").values_list("units_available", flat=True))
+
+    def test_a_copy_loaded_before_another_cancel_changes_nothing(self):
+        booking = self.make_booking()
+        older_copy = RentalBooking.objects.get(pk=booking.pk)
+        cancel_rental_booking(booking)
+
+        with self.assertRaisesMessage(ValidationError, ALREADY_CANCELLED):
+            cancel_rental_booking(older_copy)
+
+        self.assertEqual(self.stock(booking), [1, 1, 1])
+
+    def test_a_copy_loaded_before_a_confirm_is_rejected(self):
+        booking = self.make_booking()
+        older_copy = RentalBooking.objects.get(pk=booking.pk)
+        RentalBooking.objects.filter(pk=booking.pk).update(status=RentalBookingStatus.CONFIRMED)
+
+        with self.assertRaisesMessage(ValidationError, CANNOT_BE_CANCELLED):
+            cancel_rental_booking(older_copy)
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, RentalBookingStatus.CONFIRMED)
+        self.assertEqual(self.stock(booking), [0, 0, 0])
+
+    def test_deleting_an_older_copy_of_a_cancelled_booking_gives_nothing_back(self):
+        booking = self.make_booking()
+        older_copy = RentalBooking.objects.get(pk=booking.pk)
+        cancel_rental_booking(booking)
+
+        delete_rental_booking(older_copy)
+
+        self.assertFalse(RentalBooking.objects.filter(pk=booking.pk).exists())
+        self.assertEqual(self.stock(booking), [1, 1, 1])
+
+    def test_cancelling_updates_the_callers_copy(self):
+        booking = self.make_booking()
+
+        cancel_rental_booking(booking)
+
+        saved = RentalBooking.objects.get(pk=booking.pk)
+        self.assertEqual(booking.status, RentalBookingStatus.CANCELLED)
+        self.assertEqual(booking.updated_at, saved.updated_at)
+
+    def test_every_change_locks_the_booking_first(self):
+        original = QuerySet.select_for_update
+        for change_booking in (cancel_rental_booking, delete_rental_booking):
+            with self.subTest(service=change_booking.__name__):
+                booking = self.make_booking()
+                with mock.patch.object(
+                    QuerySet, "select_for_update", autospec=True, side_effect=original
+                ) as select_for_update:
+                    change_booking(booking)
+                self.assertIs(select_for_update.call_args_list[0].args[0].model, RentalBooking)

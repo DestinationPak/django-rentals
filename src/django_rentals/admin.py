@@ -11,7 +11,30 @@ from django_rentals.models import (
     RentalListing,
     RentalOperator,
 )
-from django_rentals.services import cancel_rental_booking, delete_rental_booking
+from django_rentals.services import (
+    cancel_rental_booking,
+    delete_rental_booking,
+    lock_rows_with_a_unit,
+    take_booking_units,
+)
+
+
+class LockOnSaveMixin:
+    """
+    Lock the row being saved or deleted, then load it again.
+
+    A form saves every column, so a copy loaded before another request's
+    change would undo that change.
+    """
+
+    def get_object(self, request, object_id, from_field=None):
+        """Load the object, locked first when the page is being submitted."""
+        obj = super().get_object(request, object_id, from_field)
+        if obj is None or request.method != "POST":
+            return obj
+
+        self.model.objects.select_for_update().filter(pk=obj.pk).first()
+        return super().get_object(request, object_id, from_field)
 
 
 class LocationAdmin(admin.ModelAdmin):
@@ -44,8 +67,29 @@ class RentalListingAdmin(admin.ModelAdmin):
     search_fields = ["name", "location__name"]
 
 
+class RentalAvailabilityAdminForm(forms.ModelForm):
+    """Keeps the units taken or given back while the page was open."""
+
+    class Meta:
+        model = RentalAvailability
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        """Send the count the page was opened with along with the form."""
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and "units_available" in self.fields:
+            self.fields["units_available"].show_hidden_initial = True
+
+    def clean_units_available(self):
+        """The count as typed, or the saved one if nobody edited it."""
+        if self.instance.pk and "units_available" not in self.changed_data:
+            return self.instance.units_available
+        return self.cleaned_data["units_available"]
+
+
 @admin.register(RentalAvailability)
-class RentalAvailabilityAdmin(admin.ModelAdmin):
+class RentalAvailabilityAdmin(LockOnSaveMixin, admin.ModelAdmin):
+    form = RentalAvailabilityAdminForm
     list_display = ["listing", "date", "effective_price_per_day", "units_available"]
     list_filter = ["date"]
 
@@ -76,12 +120,26 @@ class RentalBookingAdminForm(forms.ModelForm):
             raise forms.ValidationError(REOPEN_NOT_ALLOWED)
         return status
 
+    def clean(self):
+        """Refuse a new booking that has no units left to take."""
+        cleaned_data = super().clean()
+        if self.instance.pk or RentalBookingStatus.is_cancelled(cleaned_data.get("status")):
+            return cleaned_data
+
+        availability = cleaned_data.get("availability")
+        start_date = cleaned_data.get("start_date")
+        end_date = cleaned_data.get("end_date")
+        if availability and start_date and end_date:
+            lock_rows_with_a_unit(availability, start_date, end_date)
+        return cleaned_data
+
 
 @admin.register(RentalBooking)
-class RentalBookingAdmin(admin.ModelAdmin):
+class RentalBookingAdmin(LockOnSaveMixin, admin.ModelAdmin):
     """
     Bookings, kept in step with their availability.
 
+    Adding a booking here takes its units, and is refused when none is left.
     Cancelling or deleting a booking here gives its units back, a cancelled
     booking can't be reopened, and the fields that decide what a booking
     holds are read-only once it exists.
@@ -106,6 +164,8 @@ class RentalBookingAdmin(admin.ModelAdmin):
         if cancelling:
             obj.status = form.initial["status"]
         super().save_model(request, obj, form, change)
+        if not change:
+            take_booking_units(obj)
         if cancelling:
             cancel_rental_booking(obj, check_cancellable=False)
 

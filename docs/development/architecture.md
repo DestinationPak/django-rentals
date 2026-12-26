@@ -33,8 +33,9 @@ Writes live in `services.py` and reads in the querysets in `managers.py`, so eve
   - `validate_rental_dates()` refuses a range that ends before it starts, and `availability` must be the row for `start_date`.
   - Under a row lock, every day in the range needs an `open()` row with a unit left; missing days are listed in the error.
   - Each of those rows gives up one unit, and the price is `availability`'s per-day price times the number of days.
+- `take_booking_units()` counts a booking saved outside `create_rental_booking()`; the admin's add form calls it. It refuses when none is left, since the count can't go below zero. Save the booking and call it in one transaction.
 - `cancel_rental_booking()` refuses an already cancelled booking and, unless `check_cancellable=False` (staff tools), one whose status no longer allows cancelling. It gives one unit back on each day the booking covered.
-- `delete_rental_booking()` gives the units back unless the booking was already cancelled, then deletes it.
+- `delete_rental_booking()` gives the units back unless the booking was already cancelled, then deletes it. Both lock the booking row and read its status there, never on the caller's copy, so of several requests at once only one gives stock back. Known gap: deleting an availability (or a user) deletes its bookings without these services, so a rental's other days stay taken. Cancel those bookings first.
 - A rule failure raises Django's `ValidationError`, keyed by field where there is one (`availability` for the day checks), for the consumer's API to turn into its own error response.
 
 Read side:
@@ -45,4 +46,4 @@ Read side:
 
 ## Admin
 
-The admin goes through the same services: setting a booking to cancelled calls `cancel_rental_booking()`, deleting one (singly or in bulk) calls `delete_rental_booking()`, a cancelled booking can't be reopened (`REOPEN_NOT_ALLOWED`), and a booking's `availability`, `start_date` and `end_date` are read-only once it exists, since changing them would leave unit counts wrong.
+The admin goes through the same services: setting a booking to cancelled calls `cancel_rental_booking()`, deleting one (singly or in bulk) calls `delete_rental_booking()`, a cancelled booking can't be reopened (`REOPEN_NOT_ALLOWED`), and a booking's `availability`, `start_date` and `end_date` are read-only once it exists, since changing them would leave unit counts wrong. The booking and availability pages lock their row and load it again when submitted (`LockOnSaveMixin`), and an availability keeps its current `units_available` unless staff edited it (`RentalAvailabilityAdminForm`).
