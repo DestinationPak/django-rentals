@@ -3,8 +3,7 @@ django_rentals models.
 
 This package is deliberately tenancy-oblivious, mirroring django_trips: it has
 no concept of which user may manage a RentalOperator. That's a consuming
-project's job (see destipak's `djangoapps/hosts/` for the equivalent seam
-built for django_trips's Host) - not something this package builds a hook for.
+project's job, not something this package builds a hook for.
 """
 
 import random
@@ -29,8 +28,8 @@ class AbstractLocation(models.Model):
 
     Inherit this to build a custom Location model instead of writing a
     LocationAdapter subclass - you get these fields and methods for
-    free and only override what needs to change. See the README's
-    "Custom Location model" section for when to reach for this versus
+    free and only override what needs to change. See
+    docs/usage/custom-locations.md for when to reach for this versus
     the adapter.
 
     Deliberately minimal - no region/parent hierarchy, since Rentals
@@ -148,7 +147,12 @@ class RentalListing(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, related_name="rental_listings", on_delete=models.CASCADE
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        related_name="rental_listings",
+        on_delete=models.SET_NULL,
+        help_text="User who added this listing. Empty once that user is deleted.",
     )
 
     objects = RentalListingQuerySet.as_manager()
@@ -259,10 +263,10 @@ class RentalBooking(models.Model):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         related_name="rental_bookings",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        help_text="Null for guest bookings.",
+        help_text="User who made this booking. Empty for a guest, or once that user is deleted.",
     )
 
     objects = RentalBookingQuerySet.as_manager()

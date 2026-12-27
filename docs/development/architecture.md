@@ -17,9 +17,13 @@ Everything hangs off `RentalListing` (`django_rentals/models.py`).
 
 The package has no idea who may manage a `RentalOperator`: no membership model, no permission classes, no auth. That layer belongs to the project that installs the app, the same split django-trips uses. Don't add auth, permission or membership code here.
 
+## Links to users
+
+Every foreign key to a user is `settings.AUTH_USER_MODEL`, never a concrete model. `created_by` on `RentalListing` and `RentalBooking` is `SET_NULL`: a business's listings, and other people's bookings on them, must outlive the account of whoever typed them in, and a cascade would also skip the services that give units back.
+
 ## Location is swappable
 
-`Location` has plain `name`/`slug`/`lat`/`lng` and no hierarchy (unlike django-trips' `type`/`parent`). It is swappable via `swapper` (see the README's "Custom Location model"), like django-trips and django-hotels.
+`Location` has plain `name`/`slug`/`lat`/`lng` and no hierarchy (unlike django-trips' `type`/`parent`). It is swappable via `swapper` (see `docs/usage/custom-locations.md`), like django-trips and django-hotels.
 
 - `RentalListing.location` (nullable FK) is the only location field. The old free-text `RentalListing.city` was backfilled into it (`0003_backfill_location_from_city.py`) and dropped (`0004_remove_rentallisting_city.py`).
 - Consumers read location fields through `django_rentals/location_adapter.py` (`get_location_adapter()`, `DJANGO_RENTALS_LOCATION_ADAPTER`).
@@ -35,7 +39,7 @@ Writes live in `services.py` and reads in the querysets in `managers.py`, so eve
   - Each of those rows gives up one unit, and the price is `availability`'s per-day price times the number of days.
 - `take_booking_units()` counts a booking saved outside `create_rental_booking()`; the admin's add form calls it. It refuses when none is left, since the count can't go below zero. Save the booking and call it in one transaction.
 - `cancel_rental_booking()` refuses an already cancelled booking and, unless `check_cancellable=False` (staff tools), one whose status no longer allows cancelling. It gives one unit back on each day the booking covered.
-- `delete_rental_booking()` gives the units back unless the booking was already cancelled, then deletes it. Both lock the booking row and read its status there, never on the caller's copy, so of several requests at once only one gives stock back. Known gap: deleting an availability (or a user) deletes its bookings without these services, so a rental's other days stay taken. Cancel those bookings first.
+- `delete_rental_booking()` gives the units back unless the booking was already cancelled, then deletes it. Both lock the booking row and read its status there, never on the caller's copy, so of several requests at once only one gives stock back. Known gap: deleting an availability deletes its bookings without these services, so a rental's other days stay taken. Cancel those bookings first.
 - A rule failure raises Django's `ValidationError`, keyed by field where there is one (`availability` for the day checks), for the consumer's API to turn into its own error response.
 
 Read side:
