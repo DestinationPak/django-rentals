@@ -1,6 +1,6 @@
 # Local development
 
-All development happens inside Docker; there is no supported bare-metal workflow. The importable app is `src/django_rentals/`; `devsite/` is a throwaway Django project shell (`urls.py`/`wsgi.py`/`asgi.py`) used only for local dev and not part of the published package.
+Development runs in Docker, or in a virtual environment as `CONTRIBUTING.md` shows. The importable app is `src/django_rentals/`; `devsite/` is a throwaway Django project shell (`urls.py`/`wsgi.py`/`asgi.py`) used only for local dev and not part of the published package.
 
 ## Commands
 

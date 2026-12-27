@@ -5,6 +5,21 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
+### Changed
+- Deleting a user keeps the listings they added and the bookings they made, and
+  empties `created_by` on them. Before, it deleted those listings with everyone's
+  bookings on them, and the user's own bookings without giving their units
+  back. Needs a migration.
+- **Check when upgrading:** `RentalListing.created_by` can now be empty, so code such as
+  `listing.created_by.username` must allow for `None`. To delete a user's listings
+  or bookings with them, as before, delete those first.
+
+### Documentation
+- Rewrote the README around installing and using the package, and moved the
+  longer parts to `docs/usage/`.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added
