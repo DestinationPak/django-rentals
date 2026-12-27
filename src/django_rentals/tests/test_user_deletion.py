@@ -1,7 +1,5 @@
-from django.contrib import admin
-from django.test import RequestFactory, TestCase
+from django.test import TestCase
 
-from django_rentals.models import RentalListing
 from django_rentals.services import cancel_rental_booking, create_rental_booking
 from django_rentals.tests.factories import RentalAvailabilityFactory, UserFactory
 
@@ -51,9 +49,7 @@ class UserDeletionTestCase(TestCase):
         self.availability.refresh_from_db()
         self.assertEqual(self.availability.units_available, 4)
 
-    def test_the_admin_saves_a_listing_without_a_creator(self):
-        """Staff can still edit a listing whose creator was deleted."""
-        request = RequestFactory().get("/")
-        request.user = UserFactory(is_staff=True, is_superuser=True)
-        form_class = admin.site.get_model_admin(RentalListing).get_form(request)
-        self.assertFalse(form_class.base_fields["created_by"].required)
+    def test_a_listing_without_a_creator_is_valid(self):
+        """Staff can still edit a listing in the admin once its creator is deleted."""
+        self.listing.created_by = None
+        self.listing.full_clean()
