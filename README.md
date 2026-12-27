@@ -5,12 +5,16 @@
 [![License](https://img.shields.io/pypi/l/django-rentals.svg)](https://github.com/DestinationPak/django-rentals/blob/main/LICENSE)
 [![Unit Tests](https://github.com/DestinationPak/django-rentals/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/DestinationPak/django-rentals/actions/workflows/unit-tests.yml)
 
-A Django app for vehicle/gear rental operators, listings, availability, and bookings: models,
-querysets, business rules and admin. It's the sibling package to
-[django-trips](https://pypi.org/project/django-trips/), part of the
-[DestinationPak](https://destinationpak.com) platform. It ships no API or URLs: build your own
-endpoints on the services and querysets described under "Business rules" below. (The DRF API it
-shipped in 0.x was removed in 1.0.0; see the changelog.)
+A Django app for renting out vehicles and gear: operators, listings, availability and bookings. It gives you the
+models, the business rules (prices, unit counts, who can cancel) and the admin.
+
+It ships no API, views or URLs. You build your own pages or endpoints on its services and querysets, so it
+fits any API framework, or none.
+
+## Requirements
+
+- Python 3.11 or newer
+- Django 4.2 to 5.2
 
 ## Installation
 
@@ -18,136 +22,180 @@ shipped in 0.x was removed in 1.0.0; see the changelog.)
 pip install django-rentals
 ```
 
-## Usage
-
-Add the app to your installed apps:
+Add it to your installed apps:
 
 ```python
+# settings.py
 INSTALLED_APPS = [
-    ...
-    'django_rentals',
+    # ...
+    "django_rentals",
 ]
 ```
 
-## Migrate
+Then create the tables:
 
 ```bash
 python manage.py migrate
 ```
 
-## Domain model
+If your project has its own location or city model, read
+[Use your own location model](#use-your-own-location-model) before you run `migrate` for the first time.
 
-`RentalOperator` (the tenant/owner entity, mirrors `django_trips.Host`) → `RentalListing`
-(one bookable vehicle or gear kit, mirrors `Trip`) → `RentalAvailability` (a bookable date,
-mirrors `TripSchedule`) → `RentalBooking` (mirrors `TripBooking`, but books a
-`start_date`/`end_date` range rather than a single departure date).
+## Quick start
 
-There is deliberately no separate tier/package model the way `django_trips` has
-`TripPackage` — a distinct `RentalListing` per vehicle/kit already serves that purpose.
+Add a jeep that is free for three days, then book it:
 
-Like `django_trips`, this package is tenancy-oblivious: it has no concept of which user is
-allowed to manage a given `RentalOperator`. That authorization layer belongs to whichever
-project installs this app (see destipak's `docs/multi-tenancy-design.md` for the pattern
-this is meant to plug into).
+```python
+from datetime import timedelta
+
+from django.utils.timezone import localdate
+
+from django_rentals.models import RentalAvailability, RentalBooking, RentalListing, RentalOperator
+from django_rentals.services import cancel_rental_booking, create_rental_booking
+
+operator = RentalOperator.objects.create(name="Skardu Jeeps", verified=True)
+listing = RentalListing.objects.create(name="Prado 4x4", operator=operator, price_per_day=12000)
+first_day = localdate() + timedelta(days=30)
+days = [
+    RentalAvailability.objects.create(
+        listing=listing, date=first_day + timedelta(days=offset), units_available=2
+    )
+    for offset in range(3)
+]
+
+booking = create_rental_booking(
+    days[0],
+    full_name="Ayesha Khan",
+    email="ayesha@example.com",
+    phone_number="+923001234567",
+    start_date=days[0].date,
+    end_date=days[2].date,
+)
+booking.total_price  # 36000: three days, the first and last included
+
+cancel_rental_booking(booking)  # gives the units back
+```
+
+Everything can be managed in the Django admin too, which follows the same rules.
+
+## Models
+
+```
+RentalOperator                  the business
+└── RentalListing               one vehicle or gear kit, with its price per day
+    ├── RentalImage
+    └── RentalAvailability      one date: its price and the units left
+        └── RentalBooking       a booking from a start date to an end date
+```
 
 ## Business rules
 
-The booking and availability rules live in `django_rentals.services` and the model querysets,
-so any caller (your own API, a management command, the admin) gets the same behaviour:
+Change bookings through `django_rentals.services`, so the unit count stays correct:
 
-```python
-from django_rentals.models import RentalAvailability, RentalBooking, RentalListing
-from django_rentals.services import cancel_rental_booking, create_rental_booking
+| Service | What it does |
+|---|---|
+| `create_rental_booking(availability, ...)` | Books one unit on every day of the range and sets the price. Refuses the range when any day is past, closed or full |
+| `cancel_rental_booking(booking)` | Cancels a pending or unpaid booking and gives the units back. Staff tools can pass `check_cancellable=False` to cancel a confirmed one |
+| `delete_rental_booking(booking)` | Deletes a booking, giving the units back unless it was cancelled |
+| `take_booking_units(booking)` | Counts a booking you saved without `create_rental_booking()` |
 
-listings = RentalListing.objects.published()               # published, active, verified operator
-open_dates = RentalAvailability.objects.bookable()          # from today, in stock, published listing
-booking = create_rental_booking(
-    availability, full_name="Ayesha Khan", email="ayesha@example.com",
-    phone_number="+923001234567", start_date=start, end_date=end,
-)                                                            # per-day price x days, inclusive
-cancel_rental_booking(booking)                               # gives the units back
-found = RentalBooking.objects.matching_guest(number, email="ayesha@example.com")
-```
+They lock the rows they change, so two people can't both take the last unit. A broken rule raises Django's
+`ValidationError`, keyed by field where there is one.
 
-`create_rental_booking` takes the listing's availability row for `start_date`. Every day in the
-range needs an `open()` row (from today, on a published listing) with a unit left, and each of those rows gives up one unit, under a row lock
-so two bookings can't both take the last unit on a day. It raises Django's `ValidationError`
-when the range ends before it starts, and (keyed by `availability`) when the row isn't the
-start date's or a day has no unit left. `cancel_rental_booking` gives one unit back on each day,
-and raises `ValidationError` for a booking that is already cancelled or can't be cancelled.
-`matching_guest` never matches on the booking number alone.
+Read through the querysets:
 
-## Custom Location model
+| Query | What it returns |
+|---|---|
+| `RentalListing.objects.published()` | Published, active listings of a verified operator |
+| `RentalAvailability.objects.bookable()` | Dates from today with a unit left, on published listings |
+| `RentalAvailability.objects.open()` | The same, whether or not a unit is left |
+| `RentalBooking.objects.matching_guest(number, email=...)` | A guest's booking, by its number and their email |
 
-`django_rentals.Location` (a plain `name`/`slug`/`lat`/`lng` model - no region/parent
-hierarchy, unlike `django_trips.Location`) is swappable, the same way Django's own
-`AUTH_USER_MODEL` is. `RentalListing.location` is the only location field on `RentalListing`
-now - the original free-text `RentalListing.city` field has been dropped. If you're upgrading
-from a version that still had it, a prior migration best-effort backfilled `location` from each
-existing `city` string before `city` itself was removed.
+`matching_guest` never matches on the number alone, so nobody can open a booking by guessing it.
 
-Two settings, both optional and both defaulting to this package's own bundled model:
+## Users and who manages what
 
-- **`DJANGO_RENTALS_LOCATION_MODEL`** - an `"app_label.ModelName"` string naming which model
-  actually satisfies the FK, e.g. `DJANGO_RENTALS_LOCATION_MODEL = "myapp.City"`. Your model
-  doesn't need to share `Location`'s field names.
-- **`DJANGO_RENTALS_LOCATION_ADAPTER`** - a dotted path to a `django_rentals.location_adapter
-  .LocationAdapter` subclass telling this app how to read your model's fields as if they were
-  `Location`'s (`get_name`, `get_slug`, `get_lat`, `get_lng`). Read location fields through
-  `get_location_adapter()` rather than by field name, so your adapter is the only place that needs
-  to know your model's real shape.
+Every link to a user goes to your project's own user model, through Django's `AUTH_USER_MODEL`. There is
+nothing extra to set. Pass `created_by=user` to `create_rental_booking()`
+to record who it was, and leave it out for a guest.
 
-Building a brand-new Location model rather than reusing one you already have? Inherit
-`django_rentals.models.AbstractLocation` instead of writing an adapter - it's a plain abstract
-Django model (the same shape `AbstractUser` is - real fields and concrete methods, not an
-interface class) already carrying `name`/`slug`/`lat`/`lng` and their read methods, so you get
-a working swap with no `DJANGO_RENTALS_LOCATION_ADAPTER` at all:
+`RentalOperator` is the business. It has no login, and the package doesn't decide who may manage it. Link it to your
+users in your own project, for example:
 
 ```python
 # myapp/models.py
-from django_rentals.models import AbstractLocation
+from django.conf import settings
+from django.db import models
 
-class MyLocation(AbstractLocation):
-    city_code = models.CharField(max_length=10)
+
+class RentalOperatorMember(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    operator = models.ForeignKey("django_rentals.RentalOperator", on_delete=models.CASCADE)
 ```
+
+### When a user is deleted
+
+| What they are linked to | What happens |
+|---|---|
+| A listing they added | Kept, and its `created_by` becomes empty |
+| A booking they made | Kept with its units, and its `created_by` becomes empty |
+
+So `created_by` can be empty. Check for that before you read from it, for example
+`listing.created_by.username`.
+
+A booking still holds the guest's name, email and phone number after their account is gone, as the record of the
+business that took it. If your privacy rules ask for more, clear them before you delete the user:
+
+```python
+RentalBooking.objects.filter(created_by=user).update(
+    full_name="Deleted guest", email="", phone_number="", message=None
+)
+user.delete()
+```
+
+## Use your own location model
+
+`Location` can be replaced with a model from your project:
 
 ```python
 # settings.py
-DJANGO_RENTALS_LOCATION_MODEL = "myapp.MyLocation"
+DJANGO_RENTALS_LOCATION_MODEL = "myapp.City"
 ```
 
-Reusing an existing model instead - one you can't restructure, or one shared with other
-libraries - stick with the adapter approach above; that's what it's for.
+Set it **before your first `migrate`**, as with `AUTH_USER_MODEL`. [Custom locations](https://github.com/DestinationPak/django-rentals/blob/main/docs/usage/custom-locations.md)
+explains how to build or adapt the model.
 
-**Set both before your project's first `migrate`.** Like `AUTH_USER_MODEL`, this is a
-swappable-model setting - Django resolves it once when the app loads, and a swap made after
-`Location`'s own table has already been created (and other tables have already foreign-keyed
-into it) doesn't retroactively move that data; it needs a real data migration instead of a
-config change.
+## Demo data
 
-For a worked example of a real swap: the DestinationPakistan platform (this package's own
-primary consumer, a private project) points this setting directly at its own `public.Location`
-model, with no adapter override at all - `public.Location` already has `name`/`slug`/`lat`, plus
-an `lng` property alias (its own field is `lon`, matching django-trips' naming), so the default
-`LocationAdapter` reads it correctly with no subclass. See `docs/location-model-swap-design.md`
-in that project for the full writeup.
+To try the app with random listings, on a development database:
 
-## Development
-
-All development happens inside Docker (`make dev.up`, `make update_db`, `make test`,
-`make random_rentals`) — see the Makefile (`make help` lists every target).
+```bash
+pip install faker
+python manage.py generate_rentals --batch_size=20
+```
 
 ## Documentation
 
-This README is also published as browsable docs (`docs/`, built with Sphinx). Build it
-locally with:
-```bash
-pip install -e ".[docs]"
-sphinx-build -b html docs docs/_build
-```
+- [Custom locations](https://github.com/DestinationPak/django-rentals/blob/main/docs/usage/custom-locations.md): use your own location model
+- [Architecture](https://github.com/DestinationPak/django-rentals/blob/main/docs/development/architecture.md): the models and rules in detail
+- [Changelog](https://github.com/DestinationPak/django-rentals/blob/main/CHANGELOG.md): what changed in each version, and what to check when you upgrade
+
+## Related packages
+
+- [django-trips](https://github.com/DestinationPak/django-trips): trips, departures and bookings
+- [django-hotels](https://github.com/DestinationPak/django-hotels): hotels, rooms and bookings
+
+All three are used by [DestinationPak](https://destinationpak.com), a platform for exploring and booking
+travel in Pakistan. They don't depend on each other.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development/release workflow, and the
-[Code of Conduct](CODE_OF_CONDUCT.md). Found a security issue? See
-[SECURITY.md](SECURITY.md) rather than opening a public issue.
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](https://github.com/DestinationPak/django-rentals/blob/main/CONTRIBUTING.md) explains how to
+set up the project and open a pull request. Everyone taking part follows the
+[Code of Conduct](https://github.com/DestinationPak/django-rentals/blob/main/CODE_OF_CONDUCT.md).
+
+Found a security problem? Please don't open a public issue. Follow [SECURITY.md](https://github.com/DestinationPak/django-rentals/blob/main/SECURITY.md) instead.
+
+## License
+
+[MIT](https://github.com/DestinationPak/django-rentals/blob/main/LICENSE)

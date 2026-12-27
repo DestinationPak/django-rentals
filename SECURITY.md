@@ -9,26 +9,21 @@ receives security fixes. There is no long-term-support branch at this stage.
 
 Please **do not** open a public GitHub issue for a security vulnerability.
 
-Instead, use one of:
-
-- GitHub's private vulnerability reporting: open the "Security" tab on this
-  repository and select "Report a vulnerability".
-- Email awaisdar001@gmail.com with a description of the issue, steps to
-  reproduce, and its potential impact.
+Email awaisdar001@gmail.com instead, with a description of the issue, steps to
+reproduce it, and its potential impact.
 
 This is a small, single-maintainer project - please allow a few days for an
 initial response. Once a report is confirmed, a fix will be released as a new
 PATCH version (or MINOR if a behavior change is unavoidable) and credited in
 `CHANGELOG.md`, unless you ask to remain anonymous.
 
-## Scope notes
+## Scope
 
-`django_rentals.RentalBooking` stores guest-provided personal data (name,
-email). This package itself has no authentication/authorization layer of its
-own by design (see `CLAUDE.md`'s "Tenancy-oblivious, on purpose" note) -
-access control for that data is the responsibility of whatever project
-installs this app. Reports about the *absence* of tenancy/permission
-enforcement in this package aren't vulnerabilities in the usual sense (it's a
-documented architectural choice), but reports about this package's own rules
-leaking data (e.g. `RentalBooking.objects.matching_guest()` matching another
-guest's booking) are very much in scope.
+`RentalBooking` stores personal data: a guest's name, email and phone number. It stays
+after the guest's user account is deleted. The README explains how to clear it.
+
+In scope: this package's own rules giving out or changing the wrong data, such as
+`RentalBooking.objects.matching_guest()` returning another guest's booking.
+
+Not in scope: the package not checking who is signed in or who may manage a
+`RentalOperator`. It has no views or endpoints, so the project that installs it decides that.

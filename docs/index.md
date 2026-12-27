@@ -4,6 +4,13 @@
 
 ```{toctree}
 :hidden:
+:caption: Guides
+
+usage/custom-locations
+```
+
+```{toctree}
+:hidden:
 :caption: Project
 
 contributing
