@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
 ### Changed
 - Deleting a user keeps the listings they added and the bookings they made, and
   empties `created_by` on them. Before, it deleted those listings with everyone's
